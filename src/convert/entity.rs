@@ -477,6 +477,7 @@ fn insert_entity(
             .collect(),
         extrusion: point(i.extrusion),
         array: insert_array(i.grid, notes),
+        clip: None,
     })
 }
 
