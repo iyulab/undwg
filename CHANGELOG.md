@@ -7,6 +7,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Added
 
 - Multiple insertions (`MINSERT`, object type 8) are read: the fields of an insertion followed by the number of columns and rows and the two spacings (specification 20.4.10). `Insert::grid` (`InsertGrid`) carries the grid as the file states it, `TYPE_MINSERT` names the type code, and the model entity's `array` is filled from it, so a grid of insertions places every cell as the text-format reader's model does. A count that is not at least one is not a grid: the insertion is read as a single placement and the read report says so.
+- Fuzz targets (`fuzz/`, cargo-fuzz): `read_database` (whole files), `entity` (one object at a time, with a seed writer for real files) and `stages` (the class, header-variable, object-map and file-header readers). A first campaign (about 8 minutes on `read_database`, 7 on `entity`, 2.5 on `stages`; roughly 14.8 million runs, seeded from 24 whole files and 27,861 single objects of real drawings) found nothing: no panic, no timeout, no out-of-memory.
 
 ### Changed
 

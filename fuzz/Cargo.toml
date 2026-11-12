@@ -1,0 +1,48 @@
+[package]
+name = "undwg-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Fuzz targets for undwg: bytes in, a drawing or an error out, never a panic."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+undwg = { path = ".." }
+
+# A workspace of its own: the fuzz crate is not part of the library's build.
+[workspace]
+
+# Whole files: the container, the sections, the object map and every entity, through the one call a consumer makes.
+[[bin]]
+name = "read_database"
+path = "fuzz_targets/read_database.rs"
+test = false
+doc = false
+bench = false
+
+# One object at a time: the entity readers, reached without the container's checksums in the way.
+[[bin]]
+name = "entity"
+path = "fuzz_targets/entity.rs"
+test = false
+doc = false
+bench = false
+
+# Writes seeds for the `entity` target from real files (not a fuzz target).
+[[bin]]
+name = "seed"
+path = "seed.rs"
+test = false
+doc = false
+bench = false
+
+# The readers of one section each: classes, header variables, the object map, the file header.
+[[bin]]
+name = "stages"
+path = "fuzz_targets/stages.rs"
+test = false
+doc = false
+bench = false
