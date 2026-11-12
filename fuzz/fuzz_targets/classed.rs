@@ -3,7 +3,8 @@
 use libfuzzer_sys::fuzz_target;
 use undwg::{
     read_dictionary, read_entity_with_classes, read_image_definition, read_layout,
-    read_mleader_style, read_spatial_filter, read_table_style, ClassDef, ObjectEntry, Version,
+    read_mleader_style, read_spatial_filter, read_table_style, read_xrecord, ClassDef, ObjectEntry,
+    Version,
 };
 
 /// The class names the readers branch on, in the order the seed tool writes them. The last entry is a name no reader knows.
@@ -40,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
         4 => Version::R2013,
         _ => Version::R2018,
     };
-    let reader = data[1] % 7;
+    let reader = data[1] % 8;
     let entry = ObjectEntry {
         handle: u64::from_le_bytes(data[2..10].try_into().unwrap()),
         offset: u64::from_le_bytes(data[10..18].try_into().unwrap()),
@@ -85,8 +86,14 @@ fuzz_target!(|data: &[u8]| {
         5 => {
             let _ = read_spatial_filter(objects, entry, version, &classes);
         }
-        _ => {
+        6 => {
             let _ = read_dictionary(objects, entry, version);
+        }
+        _ => {
+            if let Ok(Some(x)) = read_xrecord(objects, entry, version, &classes) {
+                let _ = x.groups(version);
+                let _ = x.has_section(version, "ACAD_INVERTEDCLIP_ROUNDTRIP");
+            }
         }
     }
 });

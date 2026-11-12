@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use undwg::{
     read_dictionary, read_entity_with_classes, read_image_definition, read_layout,
-    read_mleader_style, read_spatial_filter, read_table_style, ClassDef, Drawing, ObjectEntry,
-    Version,
+    read_mleader_style, read_spatial_filter, read_table_style, read_xrecord, ClassDef, Drawing,
+    ObjectEntry, Version,
 };
 
 /// How many objects of one file become seeds.
@@ -85,7 +85,7 @@ const NAMES: [&str; 12] = [
     "OTHER",
 ];
 /// The reader selectors of the `classed` target, by label.
-const READERS: [&str; 7] = [
+const READERS: [&str; 8] = [
     "entity",
     "mleader-style",
     "table-style",
@@ -93,6 +93,7 @@ const READERS: [&str; 7] = [
     "image-definition",
     "spatial-filter",
     "dictionary",
+    "xrecord",
 ];
 /// How many seeds of one reader (and, for entities, one geometry) one file may write.
 const PER_KIND: usize = 24;
@@ -126,6 +127,9 @@ fn first_hit(
     }
     if matches!(read_dictionary(objects, entry, version), Ok(Some(_))) {
         return Some((6, "dictionary".into()));
+    }
+    if matches!(read_xrecord(objects, entry, version, classes), Ok(Some(_))) {
+        return Some((7, "xrecord".into()));
     }
     None
 }
@@ -162,7 +166,13 @@ fn classed(out: &str, files: &[PathBuf]) {
                 continue;
             };
             // Plain entities and dictionaries are what the other targets already reach; keep a few, and every class-named kind.
-            let cap = if label.starts_with("entity:") || label == "dictionary" { 2 } else { PER_KIND };
+            let cap = if label.starts_with("entity:") || label == "dictionary" {
+                2
+            } else if label == "xrecord" {
+                8
+            } else {
+                PER_KIND
+            };
             let kept = per_file.entry(label.clone()).or_insert(0);
             *totals.entry(label.clone()).or_insert(0) += 1;
             if *kept >= cap {
