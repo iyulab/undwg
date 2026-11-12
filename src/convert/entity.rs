@@ -471,6 +471,7 @@ pub(super) fn clip_of(f: &crate::tables::SpatialFilter) -> uncad_model::model::I
         back_distance: f.back_distance,
         inverse_insert_matrix: f.inverse_insert_matrix,
         clip_matrix: f.clip_matrix,
+        inverted: None,
     }
 }
 
