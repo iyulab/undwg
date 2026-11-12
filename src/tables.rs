@@ -1171,6 +1171,205 @@ pub fn read_image_definition(
     }))
 }
 
+/// The type code of a DICTIONARY.
+pub const TYPE_DICTIONARY: u16 = 42;
+
+/// A dictionary: named entries, each pointing at an object. Extension
+/// dictionaries and the named-object dictionaries are of this kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dictionary {
+    /// The dictionary's handle.
+    pub handle: u64,
+    /// The object that owns the dictionary.
+    pub owner: Option<u64>,
+    /// The entries, in the order the file lists them: the name and the
+    /// handle of the object it names (`None` for a null handle).
+    pub entries: Vec<(TextValue, Option<u64>)>,
+}
+
+impl Dictionary {
+    /// The handle the entry called `name` points at, when the dictionary has
+    /// one by that name and its handle is not null. A name that is not ASCII
+    /// is not looked for.
+    pub fn get(&self, name: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .find(|(n, _)| n.plain().as_deref() == Some(name))
+            .and_then(|(_, handle)| *handle)
+    }
+}
+
+/// Reads the dictionary at `entry`; `Ok(None)` when the object is of another
+/// kind.
+pub fn read_dictionary(
+    objects: &[u8],
+    entry: ObjectEntry,
+    version: Version,
+) -> Result<Option<Dictionary>, ObjectError> {
+    let Some(Prefix {
+        mut r,
+        layout,
+        reactors,
+        xdictionary_stored,
+    }) = open_prefix(objects, entry, version, |code| code == TYPE_DICTIONARY)?
+    else {
+        return Ok(None);
+    };
+    let mut strings = layout.strings.map(|(from, _)| {
+        let mut s = r.clone();
+        s.seek(from);
+        s
+    });
+    let count = usize::try_from(r.bit_long()?)
+        .ok()
+        .filter(|&n| n <= r.remaining())
+        .ok_or(ObjectError::Unexpected {
+            what: "dictionary entry count",
+        })?;
+    r.bit_short()?; // the cloning flag
+    r.raw_char()?; // the hard-owner flag
+    let mut names = Vec::new();
+    for _ in 0..count {
+        names.push(text_value(&mut r, &mut strings)?);
+    }
+    if r.position() != layout.main_end && layout.strings.is_none() {
+        return Err(ObjectError::Unexpected {
+            what: "dictionary main data length",
+        });
+    }
+    let opened = Opened {
+        r,
+        layout,
+        strings,
+        reactors,
+        xdictionary_stored,
+        name: TextValue::Ansi(Vec::new()),
+    };
+    let (mut handles, owner) = opened.handles(entry.handle)?;
+    let mut entries = Vec::with_capacity(names.len());
+    for name in names {
+        entries.push((name, handles.next()?));
+    }
+    Ok(Some(Dictionary {
+        handle: entry.handle,
+        owner,
+        entries,
+    }))
+}
+
+/// The clip a block reference or external reference carries: a spatial
+/// filter, reached from the reference through its extension dictionary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpatialFilter {
+    /// The filter's handle.
+    pub handle: u64,
+    /// The vertices of the clip boundary: two are a rectangle's opposite
+    /// corners, more are a polygon.
+    pub boundary: Vec<[f64; 2]>,
+    /// The normal of the boundary's plane.
+    pub extrusion: [f64; 3],
+    /// The origin of the boundary's coordinate system.
+    pub origin: [f64; 3],
+    /// Whether the boundary is displayed (DXF 71).
+    pub display_boundary: i16,
+    /// The front clipping plane's distance, when the filter has one.
+    pub front_distance: Option<f64>,
+    /// The back clipping plane's distance, when the filter has one.
+    pub back_distance: Option<f64>,
+    /// The inverse of the block reference's placement: twelve numbers, in the
+    /// order the file writes them.
+    pub inverse_insert_matrix: [f64; 12],
+    /// The transformation into the boundary's coordinate system: twelve
+    /// numbers, in the order the file writes them.
+    pub clip_matrix: [f64; 12],
+    /// The object that owns the filter.
+    pub owner: Option<u64>,
+}
+
+/// Reads the spatial filter at `entry`, an object of the class named
+/// `SPATIAL_FILTER` in `classes`; `Ok(None)` when the object is of another
+/// kind.
+pub fn read_spatial_filter(
+    objects: &[u8],
+    entry: ObjectEntry,
+    version: Version,
+    classes: &[ClassDef],
+) -> Result<Option<SpatialFilter>, ObjectError> {
+    let is_filter = |code: u16| {
+        code >= 500
+            && classes
+                .iter()
+                .any(|c| i32::from(c.number) == i32::from(code) && c.dxf_name == "SPATIAL_FILTER")
+    };
+    let Some(Prefix {
+        mut r,
+        layout,
+        reactors,
+        xdictionary_stored,
+    }) = open_prefix(objects, entry, version, is_filter)?
+    else {
+        return Ok(None);
+    };
+    let count = usize::try_from(r.bit_short()?)
+        .ok()
+        .filter(|&n| n <= r.remaining() / 128)
+        .ok_or(ObjectError::Unexpected {
+            what: "spatial filter vertex count",
+        })?;
+    let mut boundary = Vec::with_capacity(count);
+    for _ in 0..count {
+        boundary.push([r.raw_double()?, r.raw_double()?]);
+    }
+    let extrusion = r.point_3bd()?;
+    let origin = r.point_3bd()?;
+    let display_boundary = r.bit_short()?;
+    let front_distance = if r.bit_short()? == 1 {
+        Some(r.bit_double()?)
+    } else {
+        None
+    };
+    let back_distance = if r.bit_short()? == 1 {
+        Some(r.bit_double()?)
+    } else {
+        None
+    };
+    let matrix = |r: &mut BitReader<'_>| -> Result<[f64; 12], BitError> {
+        let mut m = [0.0; 12];
+        for v in &mut m {
+            *v = r.bit_double()?;
+        }
+        Ok(m)
+    };
+    let inverse_insert_matrix = matrix(&mut r)?;
+    let clip_matrix = matrix(&mut r)?;
+    if r.position() != layout.main_end {
+        return Err(ObjectError::Unexpected {
+            what: "spatial filter main data length",
+        });
+    }
+    let opened = Opened {
+        r,
+        layout,
+        strings: None,
+        reactors,
+        xdictionary_stored,
+        name: TextValue::Ansi(Vec::new()),
+    };
+    let (_, owner) = opened.handles(entry.handle)?;
+    Ok(Some(SpatialFilter {
+        handle: entry.handle,
+        boundary,
+        extrusion,
+        origin,
+        display_boundary,
+        front_distance,
+        back_distance,
+        inverse_insert_matrix,
+        clip_matrix,
+        owner,
+    }))
+}
+
 /// A dimension style: the settings the dimensions that use it follow. Only
 /// the settings that dimension values and their texts depend on are kept; the
 /// rest are read and dropped.

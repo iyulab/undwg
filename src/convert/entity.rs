@@ -79,6 +79,8 @@ pub(super) struct Context<'a> {
     pub(super) mleader_styles: &'a BTreeMap<u64, i16>,
     /// The flow direction each table style states.
     pub(super) table_styles: &'a BTreeMap<u64, i16>,
+    /// The clip each extension dictionary leads to, by the dictionary's handle.
+    pub(super) clips: &'a BTreeMap<u64, uncad_model::model::InsertClip>,
     /// The handle of the application named ACAD, which keeps dimension overrides.
     pub(super) acad: Option<u64>,
     pub(super) block_names: &'a BTreeMap<u64, String>,
@@ -341,7 +343,14 @@ pub(super) fn convert_entity(
         }),
         Geometry::Text(t) => text_entity(t, common, ctx, notes)?,
         Geometry::Attdef(a) => attdef_entity(a, common, ctx, notes)?,
-        Geometry::Insert(i) => insert_entity(i, common, ctx, attribs, notes),
+        Geometry::Insert(i) => insert_entity(
+            i,
+            common,
+            ctx,
+            attribs,
+            entity.references.xdictionary,
+            notes,
+        ),
         Geometry::Table(t) => table_entity(t, common, ctx, notes),
         Geometry::Mtext(m) => mtext_entity(m, common, ctx, notes)?,
         Geometry::Spline(s) => spline_entity(s, common, ctx),
@@ -448,12 +457,30 @@ fn attdef_entity(
     }))
 }
 
+/// A spatial filter in the model's words: what the file states, unchanged. The
+/// twelve numbers of each matrix are in the order the file writes them, which is
+/// the order a DXF file writes them (a row of four, its fourth number the
+/// translation).
+pub(super) fn clip_of(f: &crate::tables::SpatialFilter) -> uncad_model::model::InsertClip {
+    uncad_model::model::InsertClip {
+        boundary: f.boundary.iter().map(|p| point2(*p)).collect(),
+        extrusion: point(f.extrusion),
+        origin: point(f.origin),
+        enabled: f.display_boundary != 0,
+        front_distance: f.front_distance,
+        back_distance: f.back_distance,
+        inverse_insert_matrix: f.inverse_insert_matrix,
+        clip_matrix: f.clip_matrix,
+    }
+}
+
 /// The model entity for a block insertion, with the attributes it owns.
 fn insert_entity(
     i: &entities::Insert,
     common: EntityCommon,
     ctx: &Context<'_>,
     attribs: &BTreeMap<u64, AttribEntity>,
+    xdictionary: Option<u64>,
     notes: &mut Notes,
 ) -> Entity {
     // R2000 names the first and the last attribute and links the rest;
@@ -477,7 +504,7 @@ fn insert_entity(
             .collect(),
         extrusion: point(i.extrusion),
         array: insert_array(i.grid, notes),
-        clip: None,
+        clip: xdictionary.and_then(|x| ctx.clips.get(&x)).cloned(),
     })
 }
 

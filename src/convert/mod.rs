@@ -183,12 +183,15 @@ pub fn read_database_with_facts(
         layout_rows,
         dim_style_rows,
         image_defs,
+        dictionaries,
+        spatial_filters,
         mline_styles,
         mleader_styles,
         table_styles,
         headers,
         table_order,
     } = read_object_tables(&drawing, &entries, &mut notes);
+    let clips = insert_clips(&dictionaries, &spatial_filters, &mut notes);
 
     // Block names, unique the way a table needs.
     let block_names = block_names_of(
@@ -220,6 +223,7 @@ pub fn read_database_with_facts(
         mline_styles: &mline_styles,
         mleader_styles: &mleader_styles,
         table_styles: &table_styles,
+        clips: &clips,
         acad,
         block_names: &block_names,
         vertices_2d: &vertices_2d,
@@ -312,6 +316,34 @@ pub fn read_database_with_facts(
     Ok((database, facts))
 }
 
+/// The clip each extension dictionary leads to, by the dictionary's handle: its
+/// entry `ACAD_FILTER` names a dictionary whose entry `SPATIAL` names the filter.
+/// A dictionary that names a filter the file does not hold readably is
+/// reported, and its reference is left unclipped.
+fn insert_clips(
+    dictionaries: &BTreeMap<u64, crate::tables::Dictionary>,
+    filters: &BTreeMap<u64, crate::tables::SpatialFilter>,
+    notes: &mut Notes,
+) -> BTreeMap<u64, uncad_model::model::InsertClip> {
+    let mut clips = BTreeMap::new();
+    for (handle, dictionary) in dictionaries {
+        let Some(spatial) = dictionary
+            .get("ACAD_FILTER")
+            .and_then(|h| dictionaries.get(&h))
+            .and_then(|d| d.get("SPATIAL"))
+        else {
+            continue;
+        };
+        match filters.get(&spatial) {
+            Some(filter) => {
+                clips.insert(*handle, entity::clip_of(filter));
+            }
+            None => notes.add("clip that could not be read"),
+        }
+    }
+    clips
+}
+
 /// What the table objects of a file say, by handle, and the block headers in
 /// the order the file lists them.
 struct ObjectTables {
@@ -324,6 +356,10 @@ struct ObjectTables {
     layout_rows: Vec<crate::tables::PlotLayout>,
     dim_style_rows: Vec<crate::tables::DimStyle>,
     image_defs: BTreeMap<u64, crate::tables::ImageDefinition>,
+    /// Every dictionary, by handle: the extension dictionaries that hold a
+    /// block reference's clip are among them.
+    dictionaries: BTreeMap<u64, crate::tables::Dictionary>,
+    spatial_filters: BTreeMap<u64, crate::tables::SpatialFilter>,
     mline_styles: BTreeMap<u64, TextValue>,
     mleader_styles: BTreeMap<u64, i16>,
     table_styles: BTreeMap<u64, i16>,
@@ -350,6 +386,8 @@ fn read_object_tables(
     let mut layout_rows: Vec<crate::tables::PlotLayout> = Vec::new();
     let mut dim_style_rows: Vec<crate::tables::DimStyle> = Vec::new();
     let mut image_defs: BTreeMap<u64, crate::tables::ImageDefinition> = BTreeMap::new();
+    let mut dictionaries: BTreeMap<u64, crate::tables::Dictionary> = BTreeMap::new();
+    let mut spatial_filters: BTreeMap<u64, crate::tables::SpatialFilter> = BTreeMap::new();
     let mut mline_styles: BTreeMap<u64, TextValue> = BTreeMap::new();
     let mut mleader_styles: BTreeMap<u64, i16> = BTreeMap::new();
     let mut table_styles: BTreeMap<u64, i16> = BTreeMap::new();
@@ -481,6 +519,28 @@ fn read_object_tables(
                 continue;
             }
         }
+        match crate::tables::read_dictionary(objects, *e, version) {
+            Ok(Some(dictionary)) => {
+                dictionaries.insert(e.handle, dictionary);
+                continue;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                notes.add("dictionary that could not be read");
+                continue;
+            }
+        }
+        match crate::tables::read_spatial_filter(objects, *e, version, drawing.classes()) {
+            Ok(Some(filter)) => {
+                spatial_filters.insert(e.handle, filter);
+                continue;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                notes.add("clip that could not be read");
+                continue;
+            }
+        }
         match read_appid_name(objects, *e, version) {
             Ok(Some(name)) => {
                 if matches!(characters(&name, page).as_deref(), Some(n) if n.eq_ignore_ascii_case("ACAD"))
@@ -522,6 +582,8 @@ fn read_object_tables(
         layout_rows,
         dim_style_rows,
         image_defs,
+        dictionaries,
+        spatial_filters,
         mline_styles,
         mleader_styles,
         table_styles,

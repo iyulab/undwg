@@ -9,6 +9,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Multiple insertions (`MINSERT`, object type 8) are read: the fields of an insertion followed by the number of columns and rows and the two spacings (specification 20.4.10). `Insert::grid` (`InsertGrid`) carries the grid as the file states it, `TYPE_MINSERT` names the type code, and the model entity's `array` is filled from it, so a grid of insertions places every cell as the text-format reader's model does. A count that is not at least one is not a grid: the insertion is read as a single placement and the read report says so.
 - Fuzz targets (`fuzz/`, cargo-fuzz): `read_database` (whole files), `entity` (one object at a time, with a seed writer for real files) and `stages` (the class, header-variable, object-map and file-header readers). A first campaign (about 8 minutes on `read_database`, 7 on `entity`, 2.5 on `stages`; roughly 14.8 million runs, seeded from 24 whole files and 27,861 single objects of real drawings) found nothing: no panic, no timeout, no out-of-memory.
 
+- Block references keep their clip: `read_dictionary` (`Dictionary`, specification 20.4.44) and
+  `read_spatial_filter` (`SpatialFilter`, 20.4.94) read the two objects, and the conversion fills
+  `InsertEntity::clip` from the reference's extension dictionary (`ACAD_FILTER`, then `SPATIAL`). The twelve
+  numbers of each matrix are kept in the order the file writes them -- a row of four, the translation last --
+  although the specification calls the order column-major; a clip that cannot be read is reported (`clip that
+  could not be read`) and its reference is left unclipped. Needs the `uncad-model` release that adds
+  `InsertEntity::clip`.
+
 ### Changed
 
 - `Insert` has a new public field `grid` (a struct literal of `Insert` needs it).
@@ -16,6 +24,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Known limits
 
+- The one drawing of the test corpus that holds a clip gives the evidence for its reading (an R2013 file; the
+  dictionaries of all 141 files name only objects the files hold). The specification's own example of a spatial
+  filter is an R14 object and is not read; no file of R2000 to R2007 holds a clip, so those layouts are read by the
+  rules of the specification alone.
 - No drawing of the test corpus holds a multiple insertion and there is no independent reading of one to compare with, so the evidence for this reading is the specification and bit streams written field by field from its table (the field order, the attribute count before the grid from R2004, an early end). It has not been checked against a file a CAD application wrote.
 
 ## [0.2.0] - 2026-11-06
