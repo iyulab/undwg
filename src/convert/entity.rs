@@ -7,7 +7,7 @@ use uncad_model::model::{
     Confidence, DimensionEntity, DimensionKind as ModelDimensionKind, DimensionPoints,
     EllipseEntity, EntityCommon, EntityId, EntityLinetype, Face3DEntity, HatchBoundaryPath,
     HatchEdge as ModelHatchEdge, HatchEntity, HatchGradient as ModelHatchGradient,
-    HatchPatternLine, HatchStyle, HorizontalJustification, ImageEntity, InsertEntity,
+    HatchPatternLine, HatchStyle, HorizontalJustification, ImageEntity, InsertArray, InsertEntity,
     LeaderAnnotation, LeaderEntity, LeaderPath, LineEntity, LwPolylineEntity, MLineEntity,
     MLineVertex, MTextAttachment, MTextEntity, OrdinateAxis, Origin, Point2D, Point3D, PointEntity,
     PolylineEntity, PolylineVertex, RayEntity, Ref, Solid3DEntity, SolidEntity, SplineEntity,
@@ -476,7 +476,28 @@ fn insert_entity(
             .filter_map(|h| attribs.get(h).cloned())
             .collect(),
         extrusion: point(i.extrusion),
-        array: None,
+        array: insert_array(i.grid, notes),
+    })
+}
+
+/// The grid of a multiple insertion in the model's terms, or `None` for a
+/// single placement. A count below one is not a grid a drawing can state:
+/// the insertion is read as a single placement and the notes say so (the
+/// same reading as a multiple insertion of the text format).
+fn insert_array(grid: Option<entities::InsertGrid>, notes: &mut Notes) -> Option<InsertArray> {
+    let grid = grid?;
+    if grid.columns < 1 || grid.rows < 1 {
+        notes.add("multiple insertion whose counts are not a grid, read as a single placement");
+        return None;
+    }
+    if grid.columns == 1 && grid.rows == 1 {
+        return None;
+    }
+    Some(InsertArray {
+        columns: u32::from(grid.columns.unsigned_abs()),
+        rows: u32::from(grid.rows.unsigned_abs()),
+        column_spacing: grid.column_spacing,
+        row_spacing: grid.row_spacing,
     })
 }
 
@@ -1225,4 +1246,47 @@ fn table_grid(t: &crate::table::Table, page: CodePage, notes: &mut Notes) -> Opt
         column_widths: t.column_widths.clone(),
         rows,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(columns: i16, rows: i16) -> Option<entities::InsertGrid> {
+        Some(entities::InsertGrid {
+            columns,
+            rows,
+            column_spacing: 4.0,
+            row_spacing: 3.0,
+        })
+    }
+
+    #[test]
+    fn a_grid_of_more_than_one_cell_becomes_the_models_array() {
+        let mut notes = Notes::default();
+        let array = insert_array(grid(3, 2), &mut notes).unwrap();
+        assert_eq!((array.columns, array.rows), (3, 2));
+        assert_eq!((array.column_spacing, array.row_spacing), (4.0, 3.0));
+        assert!(notes.0.is_empty());
+    }
+
+    #[test]
+    fn a_single_cell_or_no_grid_is_a_single_placement() {
+        let mut notes = Notes::default();
+        assert_eq!(insert_array(None, &mut notes), None);
+        assert_eq!(insert_array(grid(1, 1), &mut notes), None);
+        assert!(notes.0.is_empty());
+    }
+
+    #[test]
+    fn counts_that_are_not_a_grid_are_a_single_placement_and_said() {
+        for (c, r) in [(0, 2), (3, 0), (-1, 4), (i16::MIN, 1)] {
+            let mut notes = Notes::default();
+            assert_eq!(insert_array(grid(c, r), &mut notes), None, "{c} x {r}");
+            assert_eq!(notes.0.len(), 1, "{c} x {r}");
+        }
+        let mut notes = Notes::default();
+        let widest = insert_array(grid(i16::MAX, 2), &mut notes).unwrap();
+        assert_eq!(widest.columns, 32767);
+    }
 }

@@ -156,7 +156,7 @@ fn read_fields(
     strings: &mut Option<BitReader<'_>>,
     version: Version,
 ) -> Result<(Table, usize, CellPlan), BitError> {
-    let (mut insert, owned) = read_insert(r, version)?;
+    let (mut insert, owned) = read_insert(r, version, false)?;
     insert.block = 0;
     let flags = r.bit_short()?;
     let direction = r.point_3bd()?;
@@ -510,7 +510,7 @@ fn read_fields_content(
     version: Version,
 ) -> Result<(Table, usize, CellPlan), BitError> {
     let mut slots = Vec::new();
-    let (mut insert, owned) = read_insert(r, version)?;
+    let (mut insert, owned) = read_insert(r, version, false)?;
     insert.block = 0;
     r.raw_char()?; // unknown
     slots.push(Slot::Unknown);

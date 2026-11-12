@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Multiple insertions (`MINSERT`, object type 8) are read: the fields of an insertion followed by the number of columns and rows and the two spacings (specification 20.4.10). `Insert::grid` (`InsertGrid`) carries the grid as the file states it, `TYPE_MINSERT` names the type code, and the model entity's `array` is filled from it, so a grid of insertions places every cell as the text-format reader's model does. A count that is not at least one is not a grid: the insertion is read as a single placement and the read report says so.
+
+### Changed
+
+- `Insert` has a new public field `grid` (a struct literal of `Insert` needs it).
+- `MINSERT` is no longer named among the kinds of entity this reader does not read.
+
+### Known limits
+
+- No drawing of the test corpus holds a multiple insertion and there is no independent reading of one to compare with, so the evidence for this reading is the specification and bit streams written field by field from its table (the field order, the attribute count before the grid from R2004, an early end). It has not been checked against a file a CAD application wrote.
+
 ## [0.2.0] - 2026-11-06
 
 ### Added

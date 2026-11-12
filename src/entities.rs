@@ -89,6 +89,8 @@ pub const TYPE_ATTRIB: u16 = 2;
 pub const TYPE_ATTDEF: u16 = 3;
 /// The type code of a block insertion.
 pub const TYPE_INSERT: u16 = 7;
+/// The type code of a multiple block insertion (a grid of insertions).
+pub const TYPE_MINSERT: u16 = 8;
 /// The type code of an ellipse.
 pub const TYPE_ELLIPSE: u16 = 35;
 /// The type code of a 3D face.
@@ -752,6 +754,23 @@ pub struct Insert {
     pub attributes: Vec<u64>,
     /// The handle of the sequence end that closes the attributes.
     pub sequence_end: Option<u64>,
+    /// The grid a multiple insertion states; `None` for a single insertion.
+    pub grid: Option<InsertGrid>,
+}
+
+/// The grid of a multiple insertion, as the file states it: the counts are
+/// signed 16-bit numbers there, so a count that is not at least one is carried
+/// as written and judged by whoever uses it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InsertGrid {
+    /// The number of columns (along the insertion's x axis).
+    pub columns: i16,
+    /// The number of rows (along its y axis).
+    pub rows: i16,
+    /// The distance between neighbouring columns.
+    pub column_spacing: f64,
+    /// The distance between neighbouring rows.
+    pub row_spacing: f64,
 }
 
 /// One vertex of a lightweight polyline.
@@ -1977,9 +1996,12 @@ fn read_text(r: &mut BitReader<'_>, strings: &mut Option<BitReader<'_>>) -> Resu
 
 /// Reads the main-stream fields of a block insertion; the second value is the
 /// count of attributes it owns (R2004 and later), which the handle stream lists.
+/// A multiple insertion (`multiple`) states the same fields and, after the
+/// attribute count, its columns, rows, column spacing and row spacing.
 pub(crate) fn read_insert(
     r: &mut BitReader<'_>,
     version: Version,
+    multiple: bool,
 ) -> Result<(Insert, usize), BitError> {
     let position = r.point_3bd()?;
     // How the scale is stored: all ones, a value with the other two defaulted
@@ -2012,6 +2034,16 @@ pub(crate) fn read_insert(
     } else {
         0
     };
+    let grid = if multiple {
+        Some(InsertGrid {
+            columns: r.bit_short()?,
+            rows: r.bit_short()?,
+            column_spacing: r.bit_double()?,
+            row_spacing: r.bit_double()?,
+        })
+    } else {
+        None
+    };
     Ok((
         Insert {
             position,
@@ -2022,6 +2054,7 @@ pub(crate) fn read_insert(
             block: 0,
             attributes: Vec::new(),
             sequence_end: None,
+            grid,
         },
         owned,
     ))
@@ -2057,7 +2090,6 @@ pub fn read_entity(
 /// sequence end, the vertices of a mesh).
 fn unread_entity_name(type_code: u16, classes: &[ClassDef]) -> Option<String> {
     let fixed = match type_code {
-        8 => "MINSERT",
         29 => "POLYLINE_PFACE",
         30 => "POLYLINE_MESH",
         33 => "SHAPE",
@@ -2151,6 +2183,7 @@ pub fn read_entity_with_classes(
             | TYPE_POINT
             | TYPE_LWPOLYLINE
             | TYPE_INSERT
+            | TYPE_MINSERT
             | TYPE_TEXT
             | TYPE_MTEXT
             | TYPE_HATCH
@@ -2338,8 +2371,8 @@ fn read_geometry(
         TYPE_POINT => Geometry::Point(read_point(r)?),
         TYPE_CIRCLE => Geometry::Circle(read_circle(r)?),
         TYPE_LWPOLYLINE => Geometry::LwPolyline(read_lwpolyline(r, version)?),
-        TYPE_INSERT => {
-            let (insert, count) = read_insert(r, version)?;
+        TYPE_INSERT | TYPE_MINSERT => {
+            let (insert, count) = read_insert(r, version, type_code == TYPE_MINSERT)?;
             handles.owned = count;
             Geometry::Insert(insert)
         }
@@ -3017,4 +3050,133 @@ fn read_bit_doubles(r: &mut BitReader<'_>, what: &'static str) -> Result<Vec<f64
         return Err(BitError::TooLong { form: what });
     }
     (0..n).map(|_| r.bit_double()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bit stream written field by field, the way the specification's
+    /// tables list the fields (most significant bit first).
+    #[derive(Default)]
+    struct Stream(Vec<bool>);
+
+    impl Stream {
+        fn bits(&mut self, value: u64, n: usize) -> &mut Self {
+            for i in (0..n).rev() {
+                self.0.push((value >> i) & 1 == 1);
+            }
+            self
+        }
+
+        fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
+            for b in bytes {
+                self.bits(u64::from(*b), 8);
+            }
+            self
+        }
+
+        /// A bitdouble stored as a raw double (code `00`).
+        fn bd(&mut self, x: f64) -> &mut Self {
+            self.bits(0, 2).bytes(&x.to_le_bytes())
+        }
+
+        /// A bitshort stored as a raw short (code `00`).
+        fn bs(&mut self, x: i16) -> &mut Self {
+            self.bits(0, 2).bytes(&x.to_le_bytes())
+        }
+
+        fn packed(&self) -> Vec<u8> {
+            self.0
+                .chunks(8)
+                .map(|c| {
+                    c.iter()
+                        .enumerate()
+                        .fold(0u8, |b, (i, v)| b | (u8::from(*v) << (7 - i)))
+                })
+                .collect()
+        }
+    }
+
+    /// The fields an insertion and a multiple insertion share, up to the
+    /// attribute flag: a point, a scale of one (data flags `11`), a rotation
+    /// of zero (BD code `10`), the extrusion (0, 0, 1) and the flag.
+    fn shared(s: &mut Stream, has_attributes: bool) {
+        s.bd(10.5).bd(20.25).bd(0.0);
+        s.bits(0b11, 2);
+        s.bits(0b10, 2);
+        s.bits(0b10, 2).bits(0b10, 2).bits(0b01, 2);
+        s.bits(u64::from(has_attributes), 1);
+    }
+
+    #[test]
+    fn a_multiple_insertion_states_its_grid_after_the_shared_fields() {
+        // Specification 20.4.10: Numcols (BS), Numrows (BS), Col spacing (BD),
+        // Row spacing (BD) follow the fields an INSERT has.
+        let mut s = Stream::default();
+        shared(&mut s, false);
+        s.bs(3).bs(2).bd(12.5).bd(7.0);
+        let data = s.packed();
+        let mut r = BitReader::new(&data);
+        let (insert, owned) = read_insert(&mut r, Version::R2000, true).unwrap();
+        assert_eq!(owned, 0);
+        assert_eq!(insert.position, [10.5, 20.25, 0.0]);
+        assert_eq!(insert.scale, [1.0, 1.0, 1.0]);
+        assert_eq!(insert.extrusion, [0.0, 0.0, 1.0]);
+        assert_eq!(
+            insert.grid,
+            Some(InsertGrid {
+                columns: 3,
+                rows: 2,
+                column_spacing: 12.5,
+                row_spacing: 7.0
+            })
+        );
+    }
+
+    #[test]
+    fn the_grid_follows_the_attribute_count_from_r2004() {
+        // The owned object count (BL) comes before the grid; a bitlong of `01`
+        // is followed by one byte.
+        let mut s = Stream::default();
+        shared(&mut s, true);
+        s.bits(0b01, 2).bytes(&[2]);
+        s.bs(4).bs(1).bd(5.0).bd(0.0);
+        let data = s.packed();
+        let mut r = BitReader::new(&data);
+        let (insert, owned) = read_insert(&mut r, Version::R2004, true).unwrap();
+        assert_eq!(owned, 2);
+        assert!(insert.has_attributes);
+        assert_eq!(
+            insert.grid,
+            Some(InsertGrid {
+                columns: 4,
+                rows: 1,
+                column_spacing: 5.0,
+                row_spacing: 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn a_single_insertion_has_no_grid_and_reads_nothing_after_its_fields() {
+        let mut s = Stream::default();
+        shared(&mut s, false);
+        let data = s.packed();
+        let mut r = BitReader::new(&data);
+        let (insert, _) = read_insert(&mut r, Version::R2000, false).unwrap();
+        assert_eq!(insert.grid, None);
+        // Everything the stream held was the shared fields (the rest is padding).
+        assert!(r.remaining() < 8);
+    }
+
+    #[test]
+    fn a_multiple_insertion_whose_stream_ends_early_is_an_error() {
+        let mut s = Stream::default();
+        shared(&mut s, false);
+        s.bs(3);
+        let data = s.packed();
+        let mut r = BitReader::new(&data);
+        assert!(read_insert(&mut r, Version::R2000, true).is_err());
+    }
 }
