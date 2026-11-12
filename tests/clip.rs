@@ -179,3 +179,46 @@ fn the_clip_of_the_one_real_file_that_has_one() {
     assert!((c.inverse_insert_matrix[3] + 22606.351755).abs() < 1e-5);
     assert_eq!(c.inverse_insert_matrix[7], 0.0);
 }
+
+/// A real file's clip says whether it is inverted: the filter's roundtrip record
+/// (when it has one) is an XRECORD that splits into groups, so the answer is a
+/// yes or a no, never "not known".
+#[test]
+fn a_real_clip_states_whether_it_is_inverted() {
+    let Some(roots) = std::env::var_os("UNDWG_CORPUS") else {
+        eprintln!("skipped: UNDWG_CORPUS is not set");
+        return;
+    };
+    let mut files = Vec::new();
+    for root in std::env::split_paths(&roots) {
+        dwg_files(&root, &mut files);
+    }
+    let mut clips = 0usize;
+    for file in &files {
+        let Ok(bytes) = std::fs::read(file) else {
+            continue;
+        };
+        let Ok(db) = read_database(&bytes) else {
+            continue;
+        };
+        let inserts = db.entities.iter().chain(
+            db.tables
+                .block_records
+                .values()
+                .flat_map(|b| b.entities.iter()),
+        );
+        for e in inserts {
+            if let uncad_model::model::Entity::Insert(i) = e {
+                if let Some(clip) = &i.clip {
+                    clips += 1;
+                    assert!(
+                        clip.inverted.is_some(),
+                        "{}: a clip whose inversion is not known",
+                        file.display()
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("{clips} clips, each with an answer");
+}

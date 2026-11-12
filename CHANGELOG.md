@@ -9,6 +9,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Multiple insertions (`MINSERT`, object type 8) are read: the fields of an insertion followed by the number of columns and rows and the two spacings (specification 20.4.10). `Insert::grid` (`InsertGrid`) carries the grid as the file states it, `TYPE_MINSERT` names the type code, and the model entity's `array` is filled from it, so a grid of insertions places every cell as the text-format reader's model does. A count that is not at least one is not a grid: the insertion is read as a single placement and the read report says so.
 - Fuzz targets (`fuzz/`, cargo-fuzz): `read_database` (whole files), `entity` (one object at a time, with a seed writer for real files) and `stages` (the class, header-variable, object-map and file-header readers). A first campaign (about 8 minutes on `read_database`, 7 on `entity`, 2.5 on `stages`; roughly 14.8 million runs, seeded from 24 whole files and 27,861 single objects of real drawings) found nothing: no panic, no timeout, no out-of-memory.
 
+- A fourth fuzz target, `classed`, gives the entity and object readers a class table, so the kinds a class names (hatch, image, wipeout,
+  arc dimension, multileader, table) and the style, layout, image-definition, clip-filter and dictionary readers are reached; `seed
+  --classed` writes seeds from real files and reports how many objects each reader reached.
+- `read_xrecord` (`Xrecord`, `TYPE_XRECORD`, specification 20.4.79): the data of an XRECORD, split by `Xrecord::groups` into group codes and
+  values (`XrecordValue`) and searched by `Xrecord::has_section`. A text group is a length, then a code page byte and the bytes before R2007 and
+  UTF-16 from it; a code the reader has no kind for is an error, never a guess.
+- A clip says whether it is inverted: the conversion follows the filter's own extension dictionary to its `ACAD_XREC_ROUNDTRIP` record and
+  looks for the section `ACAD_INVERTEDCLIP_ROUNDTRIP`, and fills `InsertClip::inverted` (`Some(true)`, `Some(false)`, or `None` when the chain
+  names an object the file does not hold or the record cannot be split into groups). Needs the `uncad-model` release that adds the field.
+
 - Block references keep their clip: `read_dictionary` (`Dictionary`, specification 20.4.44) and
   `read_spatial_filter` (`SpatialFilter`, 20.4.94) read the two objects, and the conversion fills
   `InsertEntity::clip` from the reference's extension dictionary (`ACAD_FILTER`, then `SPATIAL`). The twelve
@@ -19,6 +29,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- `SpatialFilter` has a new public field `extension_dictionary` (a struct literal of it needs the field).
 - `Insert` has a new public field `grid` (a struct literal of `Insert` needs it).
 - `MINSERT` is no longer named among the kinds of entity this reader does not read.
 

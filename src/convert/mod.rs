@@ -185,13 +185,19 @@ pub fn read_database_with_facts(
         image_defs,
         dictionaries,
         spatial_filters,
+        xrecord_inverted,
         mline_styles,
         mleader_styles,
         table_styles,
         headers,
         table_order,
     } = read_object_tables(&drawing, &entries, &mut notes);
-    let clips = insert_clips(&dictionaries, &spatial_filters, &mut notes);
+    let clips = insert_clips(
+        &dictionaries,
+        &spatial_filters,
+        &xrecord_inverted,
+        &mut notes,
+    );
 
     // Block names, unique the way a table needs.
     let block_names = block_names_of(
@@ -316,6 +322,27 @@ pub fn read_database_with_facts(
     Ok((database, facts))
 }
 
+/// Whether a clip is inverted: the filter's own extension dictionary holds an
+/// entry `ACAD_XREC_ROUNDTRIP`, an XRECORD, and the XRECORD has a section named
+/// `ACAD_INVERTEDCLIP_ROUNDTRIP`. A filter with no extension dictionary, or a
+/// dictionary with no such entry, is not inverted; a chain that names an object
+/// the file does not hold, or an XRECORD that cannot be split into groups, is
+/// not known (`None`).
+fn inverted_clip(
+    filter: &crate::tables::SpatialFilter,
+    dictionaries: &BTreeMap<u64, crate::tables::Dictionary>,
+    xrecord_inverted: &BTreeMap<u64, Option<bool>>,
+) -> Option<bool> {
+    let Some(extension) = filter.extension_dictionary else {
+        return Some(false);
+    };
+    let entries = dictionaries.get(&extension)?;
+    let Some(record) = entries.get("ACAD_XREC_ROUNDTRIP") else {
+        return Some(false);
+    };
+    xrecord_inverted.get(&record).copied().flatten()
+}
+
 /// The clip each extension dictionary leads to, by the dictionary's handle: its
 /// entry `ACAD_FILTER` names a dictionary whose entry `SPATIAL` names the filter.
 /// A dictionary that names a filter the file does not hold readably is
@@ -323,6 +350,7 @@ pub fn read_database_with_facts(
 fn insert_clips(
     dictionaries: &BTreeMap<u64, crate::tables::Dictionary>,
     filters: &BTreeMap<u64, crate::tables::SpatialFilter>,
+    xrecord_inverted: &BTreeMap<u64, Option<bool>>,
     notes: &mut Notes,
 ) -> BTreeMap<u64, uncad_model::model::InsertClip> {
     let mut clips = BTreeMap::new();
@@ -336,7 +364,9 @@ fn insert_clips(
         };
         match filters.get(&spatial) {
             Some(filter) => {
-                clips.insert(*handle, entity::clip_of(filter));
+                let mut clip = entity::clip_of(filter);
+                clip.inverted = inverted_clip(filter, dictionaries, xrecord_inverted);
+                clips.insert(*handle, clip);
             }
             None => notes.add("clip that could not be read"),
         }
@@ -360,6 +390,8 @@ struct ObjectTables {
     /// block reference's clip are among them.
     dictionaries: BTreeMap<u64, crate::tables::Dictionary>,
     spatial_filters: BTreeMap<u64, crate::tables::SpatialFilter>,
+    /// Whether each XRECORD holds the inverted-clip section (`None`: could not be told).
+    xrecord_inverted: BTreeMap<u64, Option<bool>>,
     mline_styles: BTreeMap<u64, TextValue>,
     mleader_styles: BTreeMap<u64, i16>,
     table_styles: BTreeMap<u64, i16>,
@@ -388,6 +420,7 @@ fn read_object_tables(
     let mut image_defs: BTreeMap<u64, crate::tables::ImageDefinition> = BTreeMap::new();
     let mut dictionaries: BTreeMap<u64, crate::tables::Dictionary> = BTreeMap::new();
     let mut spatial_filters: BTreeMap<u64, crate::tables::SpatialFilter> = BTreeMap::new();
+    let mut xrecord_inverted: BTreeMap<u64, Option<bool>> = BTreeMap::new();
     let mut mline_styles: BTreeMap<u64, TextValue> = BTreeMap::new();
     let mut mleader_styles: BTreeMap<u64, i16> = BTreeMap::new();
     let mut table_styles: BTreeMap<u64, i16> = BTreeMap::new();
@@ -541,6 +574,22 @@ fn read_object_tables(
                 continue;
             }
         }
+        // An XRECORD matters here for one thing: whether it carries the section
+        // that marks an inverted clip. One that cannot be split into groups says
+        // nothing (`None`).
+        match crate::tables::read_xrecord(objects, *e, version, drawing.classes()) {
+            Ok(Some(x)) => {
+                xrecord_inverted.insert(
+                    e.handle,
+                    x.has_section(version, "ACAD_INVERTEDCLIP_ROUNDTRIP").ok(),
+                );
+                continue;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                xrecord_inverted.insert(e.handle, None);
+            }
+        }
         match read_appid_name(objects, *e, version) {
             Ok(Some(name)) => {
                 if matches!(characters(&name, page).as_deref(), Some(n) if n.eq_ignore_ascii_case("ACAD"))
@@ -584,6 +633,7 @@ fn read_object_tables(
         image_defs,
         dictionaries,
         spatial_filters,
+        xrecord_inverted,
         mline_styles,
         mleader_styles,
         table_styles,
@@ -1174,5 +1224,73 @@ mod tests {
             read_database(b"not a drawing at all"),
             Err(DatabaseError::Drawing(DrawingError::Header(_)))
         ));
+    }
+}
+
+#[cfg(test)]
+mod inverted_clip_tests {
+    use super::*;
+    use crate::tables::{Dictionary, SpatialFilter};
+
+    fn filter(extension_dictionary: Option<u64>) -> SpatialFilter {
+        SpatialFilter {
+            handle: 0x10,
+            boundary: vec![[0.0, 0.0], [1.0, 1.0]],
+            extrusion: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            display_boundary: 1,
+            front_distance: None,
+            back_distance: None,
+            inverse_insert_matrix: [0.0; 12],
+            clip_matrix: [0.0; 12],
+            owner: None,
+            extension_dictionary,
+        }
+    }
+
+    fn dictionary(handle: u64, entries: &[(&str, u64)]) -> (u64, Dictionary) {
+        let entries = entries
+            .iter()
+            .map(|(n, h)| (TextValue::Unicode((*n).to_string()), Some(*h)))
+            .collect();
+        (
+            handle,
+            Dictionary {
+                handle,
+                owner: None,
+                entries,
+            },
+        )
+    }
+
+    #[test]
+    fn the_roundtrip_record_of_the_filters_own_dictionary_says_whether_the_clip_is_inverted() {
+        let record = "ACAD_XREC_ROUNDTRIP";
+        let dictionaries: BTreeMap<_, _> = [
+            dictionary(0x20, &[(record, 0x30)]),
+            dictionary(0x21, &[("OTHER", 0x31)]),
+        ]
+        .into();
+        let xrecords: BTreeMap<u64, Option<bool>> =
+            [(0x30, Some(true)), (0x32, Some(false)), (0x33, None)].into();
+        let check = |f: &SpatialFilter| inverted_clip(f, &dictionaries, &xrecords);
+        // no extension dictionary: nothing says it is inverted
+        assert_eq!(check(&filter(None)), Some(false));
+        // the record holds the section
+        assert_eq!(check(&filter(Some(0x20))), Some(true));
+        // the dictionary has no roundtrip record
+        assert_eq!(check(&filter(Some(0x21))), Some(false));
+        // the dictionary is not held, or the record is not (or cannot be told): not known
+        assert_eq!(check(&filter(Some(0x99))), None);
+        let missing: BTreeMap<_, _> = [dictionary(0x22, &[(record, 0x77)])].into();
+        assert_eq!(
+            inverted_clip(&filter(Some(0x22)), &missing, &xrecords),
+            None
+        );
+        let unreadable: BTreeMap<_, _> = [dictionary(0x23, &[(record, 0x33)])].into();
+        assert_eq!(
+            inverted_clip(&filter(Some(0x23)), &unreadable, &xrecords),
+            None
+        );
     }
 }

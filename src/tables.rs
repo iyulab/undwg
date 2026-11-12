@@ -269,6 +269,16 @@ impl Opened<'_> {
     /// The handle stream, positioned after the owner, the reactors and the
     /// extension dictionary; also returns the owner.
     fn handles(&self, holder: u64) -> Result<(Handles<'_>, Option<u64>), ObjectError> {
+        let (handles, owner, _) = self.handles_and_extension_dictionary(holder)?;
+        Ok((handles, owner))
+    }
+
+    /// Like [`Opened::handles`], and also returns the handle of the object's
+    /// extension dictionary (`None` when it has none).
+    fn handles_and_extension_dictionary(
+        &self,
+        holder: u64,
+    ) -> Result<(Handles<'_>, Option<u64>, Option<u64>), ObjectError> {
         let mut h = self.r.clone();
         h.seek(self.layout.handle_start);
         let mut handles = Handles { h, holder };
@@ -282,10 +292,12 @@ impl Opened<'_> {
         for _ in 0..reactor_count {
             handles.next()?;
         }
-        if self.xdictionary_stored {
-            handles.next()?;
-        }
-        Ok((handles, owner))
+        let extension_dictionary = if self.xdictionary_stored {
+            handles.next()?
+        } else {
+            None
+        };
+        Ok((handles, owner, extension_dictionary))
     }
 }
 
@@ -1284,6 +1296,9 @@ pub struct SpatialFilter {
     pub clip_matrix: [f64; 12],
     /// The object that owns the filter.
     pub owner: Option<u64>,
+    /// The filter's own extension dictionary, when it has one: an inverted
+    /// clip keeps its extra record there.
+    pub extension_dictionary: Option<u64>,
 }
 
 /// Reads the spatial filter at `entry`, an object of the class named
@@ -1355,7 +1370,7 @@ pub fn read_spatial_filter(
         xdictionary_stored,
         name: TextValue::Ansi(Vec::new()),
     };
-    let (_, owner) = opened.handles(entry.handle)?;
+    let (_, owner, extension_dictionary) = opened.handles_and_extension_dictionary(entry.handle)?;
     Ok(Some(SpatialFilter {
         handle: entry.handle,
         boundary,
@@ -1367,7 +1382,220 @@ pub fn read_spatial_filter(
         inverse_insert_matrix,
         clip_matrix,
         owner,
+        extension_dictionary,
     }))
+}
+
+/// The type code of an XRECORD.
+pub const TYPE_XRECORD: u16 = 79;
+
+/// An XRECORD: an object that holds a list of data groups (each a group code
+/// and a value of the kind the code names), as a program saves what it wants
+/// kept with a drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Xrecord {
+    /// The object's handle.
+    pub handle: u64,
+    /// The object that owns it.
+    pub owner: Option<u64>,
+    /// The data, as the file states it (the groups' bytes, not yet split).
+    pub data: Vec<u8>,
+}
+
+/// Reads the XRECORD at `entry`, an object of the class named `XRECORD` in
+/// `classes`; `Ok(None)` when the object is of another kind.
+pub fn read_xrecord(
+    objects: &[u8],
+    entry: ObjectEntry,
+    version: Version,
+    classes: &[ClassDef],
+) -> Result<Option<Xrecord>, ObjectError> {
+    // XRECORD has a fixed type code; a file may also name it by a class.
+    let is_xrecord = |code: u16| {
+        code == TYPE_XRECORD
+            || (code >= 500
+                && classes
+                    .iter()
+                    .any(|c| i32::from(c.number) == i32::from(code) && c.dxf_name == "XRECORD"))
+    };
+    let Some(Prefix {
+        mut r,
+        layout,
+        reactors,
+        xdictionary_stored,
+    }) = open_prefix(objects, entry, version, is_xrecord)?
+    else {
+        return Ok(None);
+    };
+    let count = usize::try_from(r.bit_long()?)
+        .ok()
+        .filter(|&n| n <= r.remaining() / 8)
+        .ok_or(ObjectError::Unexpected {
+            what: "xrecord data length",
+        })?;
+    let mut data = Vec::with_capacity(count);
+    for _ in 0..count {
+        data.push(r.raw_char()?);
+    }
+    r.bit_short()?; // the cloning flag
+    if r.position() != layout.main_end && layout.strings.is_none() {
+        return Err(ObjectError::Unexpected {
+            what: "xrecord main data length",
+        });
+    }
+    let opened = Opened {
+        r,
+        layout,
+        strings: None,
+        reactors,
+        xdictionary_stored,
+        name: TextValue::Ansi(Vec::new()),
+    };
+    let (_, owner) = opened.handles(entry.handle)?;
+    Ok(Some(Xrecord {
+        handle: entry.handle,
+        owner,
+        data,
+    }))
+}
+
+/// A value of an XRECORD group, of the kind its group code names.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum XrecordValue {
+    /// Text.
+    Text(TextValue),
+    /// A whole number (a short, a long or a 64-bit number).
+    Integer(i64),
+    /// A real number.
+    Real(f64),
+    /// A point.
+    Point([f64; 3]),
+    /// A chunk of bytes.
+    Bytes(Vec<u8>),
+    /// A handle.
+    Handle(u64),
+}
+
+/// What a group code says about the size of its value.
+enum XrecordKind {
+    Text,
+    Point,
+    Real,
+    Short,
+    Long,
+    Int64,
+    Char,
+    Bytes,
+    Handle,
+}
+
+/// The kind of value a group code names; `None` for a code this reader has
+/// no entry for (the groups after it cannot be told apart).
+fn xrecord_kind(code: u16) -> Option<XrecordKind> {
+    use XrecordKind::*;
+    Some(match code {
+        0..=9
+        | 100..=102
+        | 105
+        | 300..=309
+        | 410..=419
+        | 430..=439
+        | 470..=479
+        | 999
+        | 1000..=1003 => Text,
+        10..=39 | 110..=139 | 210..=239 | 1010..=1013 => Point,
+        40..=59 | 140..=149 | 460..=469 | 1040..=1042 => Real,
+        60..=79 | 170..=179 | 270..=279 | 370..=389 | 400..=409 | 1070 => Short,
+        90..=99 | 420..=429 | 440..=459 | 1071 => Long,
+        160..=169 => Int64,
+        280..=299 => Char,
+        310..=319 | 1004 => Bytes,
+        320..=369 | 390..=399 | 480..=481 | 1005 => Handle,
+        _ => return None,
+    })
+}
+
+impl Xrecord {
+    /// The data split into groups: each a group code and its value.
+    ///
+    /// A group is a short (the code) and then a value of the kind the code
+    /// names; a text is its length (a short), then -- before R2007 -- a byte
+    /// for the code page and the bytes, from R2007 the characters in UTF-16.
+    /// An error when the data holds a code this reader has no kind for, or ends
+    /// inside a group.
+    pub fn groups(&self, version: Version) -> Result<Vec<(u16, XrecordValue)>, ObjectError> {
+        let bad = |what: &'static str| ObjectError::Unexpected { what };
+        let d = &self.data;
+        let at = std::cell::Cell::new(0usize);
+        let take = |n: usize| -> Result<&[u8], ObjectError> {
+            let from = at.get();
+            let end = from.checked_add(n).filter(|&e| e <= d.len());
+            let end = end.ok_or(bad("xrecord group value"))?;
+            at.set(end);
+            Ok(&d[from..end])
+        };
+        let mut groups = Vec::new();
+        while at.get() < d.len() {
+            let code = u16::from_le_bytes(take(2)?.try_into().unwrap());
+            let kind = xrecord_kind(code).ok_or(bad("xrecord group code"))?;
+            let value = match kind {
+                XrecordKind::Text => {
+                    let len = usize::from(u16::from_le_bytes(take(2)?.try_into().unwrap()));
+                    if version >= Version::R2007 {
+                        let raw = take(len.checked_mul(2).ok_or(bad("xrecord text"))?)?;
+                        let units: Vec<u16> = raw
+                            .chunks(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .collect();
+                        let text = String::from_utf16(&units).map_err(|_| bad("xrecord text"))?;
+                        XrecordValue::Text(TextValue::Unicode(text))
+                    } else {
+                        take(1)?; // the code page
+                        XrecordValue::Text(TextValue::Ansi(take(len)?.to_vec()))
+                    }
+                }
+                XrecordKind::Point => {
+                    let mut p = [0.0; 3];
+                    for v in &mut p {
+                        *v = f64::from_le_bytes(take(8)?.try_into().unwrap());
+                    }
+                    XrecordValue::Point(p)
+                }
+                XrecordKind::Real => {
+                    XrecordValue::Real(f64::from_le_bytes(take(8)?.try_into().unwrap()))
+                }
+                XrecordKind::Short => XrecordValue::Integer(i64::from(i16::from_le_bytes(
+                    take(2)?.try_into().unwrap(),
+                ))),
+                XrecordKind::Long => XrecordValue::Integer(i64::from(i32::from_le_bytes(
+                    take(4)?.try_into().unwrap(),
+                ))),
+                XrecordKind::Int64 => {
+                    XrecordValue::Integer(i64::from_le_bytes(take(8)?.try_into().unwrap()))
+                }
+                XrecordKind::Char => XrecordValue::Integer(i64::from(take(1)?[0])),
+                XrecordKind::Bytes => {
+                    let len = usize::from(take(1)?[0]);
+                    XrecordValue::Bytes(take(len)?.to_vec())
+                }
+                XrecordKind::Handle => {
+                    XrecordValue::Handle(u64::from_le_bytes(take(8)?.try_into().unwrap()))
+                }
+            };
+            groups.push((code, value));
+        }
+        Ok(groups)
+    }
+
+    /// Whether the data has a section called `name`: a group 102 whose text is
+    /// that name (how a program marks the parts of the data it keeps).
+    pub fn has_section(&self, version: Version, name: &str) -> Result<bool, ObjectError> {
+        Ok(self.groups(version)?.iter().any(|(code, value)| {
+            *code == 102
+                && matches!(value, XrecordValue::Text(t) if t.plain().as_deref() == Some(name))
+        }))
+    }
 }
 
 /// A dimension style: the settings the dimensions that use it follow. Only
