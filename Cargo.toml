@@ -1,6 +1,6 @@
 [package]
 name = "undwg"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 # Minimum supported Rust version. Measured, not guessed -- raise it only with
 # a CI job that builds with exactly this toolchain.
@@ -28,4 +28,4 @@ iter_over_hash_type = "warn"
 encoding_rs = "0.8"
 # The model a drawing is read into. A version dependency, never a path: this
 # crate must build from a standalone checkout.
-uncad-model = "0.12.0"
+uncad-model = "0.13.0"

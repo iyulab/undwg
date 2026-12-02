@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
 
 - Multiple insertions (`MINSERT`, object type 8) are read: the fields of an insertion followed by the number of columns and rows and the two spacings (specification 20.4.10). `Insert::grid` (`InsertGrid`) carries the grid as the file states it, `TYPE_MINSERT` names the type code, and the model entity's `array` is filled from it, so a grid of insertions places every cell as the text-format reader's model does. A count that is not at least one is not a grid: the insertion is read as a single placement and the read report says so.
@@ -17,14 +19,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
   UTF-16 from it; a code the reader has no kind for is an error, never a guess.
 - A clip says whether it is inverted: the conversion follows the filter's own extension dictionary to its `ACAD_XREC_ROUNDTRIP` record and
   looks for the section `ACAD_INVERTEDCLIP_ROUNDTRIP`, and fills `InsertClip::inverted` (`Some(true)`, `Some(false)`, or `None` when the chain
-  names an object the file does not hold or the record cannot be split into groups). Needs the `uncad-model` release that adds the field.
+  names an object the file does not hold or the record cannot be split into groups). Needs `uncad-model` 0.13.0 for the field.
 
 - Block references keep their clip: `read_dictionary` (`Dictionary`, specification 20.4.44) and
   `read_spatial_filter` (`SpatialFilter`, 20.4.94) read the two objects, and the conversion fills
   `InsertEntity::clip` from the reference's extension dictionary (`ACAD_FILTER`, then `SPATIAL`). The twelve
   numbers of each matrix are kept in the order the file writes them -- a row of four, the translation last --
   although the specification calls the order column-major; a clip that cannot be read is reported (`clip that
-  could not be read`) and its reference is left unclipped. Needs the `uncad-model` release that adds
+  could not be read`) and its reference is left unclipped. Needs `uncad-model` 0.13.0 for
   `InsertEntity::clip`.
 
 ### Changed
@@ -32,6 +34,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `SpatialFilter` has a new public field `extension_dictionary` (a struct literal of it needs the field).
 - `Insert` has a new public field `grid` (a struct literal of `Insert` needs it).
 - `MINSERT` is no longer named among the kinds of entity this reader does not read.
+
+- Built on `uncad-model` 0.13.0.
 
 ### Known limits
 
